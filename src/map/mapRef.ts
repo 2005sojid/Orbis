@@ -1,4 +1,5 @@
-/** Tiny bridge so non-map panels (import, floor plan) can read the live map. */
+/** Tiny bridge so overlay controls outside the map tree (search box, top bar)
+ * can reach the live map to fly the camera without threading a ref through. */
 import type { Map as MlMap } from 'maplibre-gl';
 
 let current: MlMap | null = null;
