@@ -1,0 +1,128 @@
+{
+  "active": "tashkent",
+  "cities": {
+    "tashkent": {
+      "name": "Toshkent",
+      "subtitle": "3D · интерактивная карта",
+      "center": [
+        69.28327,
+        41.31267
+      ],
+      "initialView": {
+        "zoom": 15.3,
+        "pitch": 62,
+        "bearing": -22
+      },
+      "tileBbox": [
+        69.11,
+        41.2,
+        69.44,
+        41.39
+      ],
+      "osmBbox": [
+        69.11,
+        41.2,
+        69.44,
+        41.39
+      ],
+      "landmarks": [
+        {
+          "id": "amir-timur",
+          "name": "Площадь Амира Темура",
+          "subtitle": "Исторический центр",
+          "center": [
+            69.28327,
+            41.31267
+          ],
+          "zoom": 16,
+          "pitch": 60,
+          "bearing": -25
+        },
+        {
+          "id": "tashkent-city",
+          "name": "Tashkent City",
+          "subtitle": "Деловой центр, небоскрёбы",
+          "center": [
+            69.25292,
+            41.31588
+          ],
+          "zoom": 16.2,
+          "pitch": 64,
+          "bearing": 30
+        },
+        {
+          "id": "independence",
+          "name": "Площадь Независимости",
+          "subtitle": "Мустақиллик майдони",
+          "center": [
+            69.27106,
+            41.31495
+          ],
+          "zoom": 16,
+          "pitch": 58,
+          "bearing": -10
+        },
+        {
+          "id": "chorsu",
+          "name": "Базар Чорсу",
+          "subtitle": "Старый город",
+          "center": [
+            69.23516,
+            41.32678
+          ],
+          "zoom": 16.4,
+          "pitch": 60,
+          "bearing": 15
+        },
+        {
+          "id": "hazrati-imam",
+          "name": "Хазрати Имам",
+          "subtitle": "Религиозный комплекс",
+          "center": [
+            69.24008,
+            41.33731
+          ],
+          "zoom": 16.5,
+          "pitch": 62,
+          "bearing": -40
+        },
+        {
+          "id": "tv-tower",
+          "name": "Ташкентская телебашня",
+          "subtitle": "375 м",
+          "center": [
+            69.28482,
+            41.34568
+          ],
+          "zoom": 16,
+          "pitch": 66,
+          "bearing": 20
+        },
+        {
+          "id": "navoi-opera",
+          "name": "Театр им. Навои",
+          "subtitle": "Оперный театр",
+          "center": [
+            69.27131,
+            41.30927
+          ],
+          "zoom": 16.6,
+          "pitch": 58,
+          "bearing": 0
+        },
+        {
+          "id": "minor-mosque",
+          "name": "Мечеть Минор",
+          "subtitle": "Белая мечеть",
+          "center": [
+            69.2013,
+            41.3438
+          ],
+          "zoom": 16.4,
+          "pitch": 60,
+          "bearing": -30
+        }
+      ]
+    }
+  }
+}

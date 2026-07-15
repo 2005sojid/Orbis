@@ -1,0 +1,129 @@
+/*
+ * Design tokens — "control room" tactical dark theme.
+ * A single source of truth for color, type, spacing, motion.
+ * Intentional, opinionated palette: deep slate surfaces, a cyan signal accent,
+ * and a traffic-semantic go/slow/stop trio reused across the simulation.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces — layered depth from base to raised */
+  --bg-void: oklch(16% 0.015 250);
+  --bg-base: oklch(19% 0.018 250);
+  --bg-panel: oklch(22% 0.02 252);
+  --bg-raised: oklch(26% 0.022 252);
+  --bg-inset: oklch(15% 0.015 250);
+  --bg-hover: oklch(30% 0.03 252);
+
+  /* Text */
+  --text: oklch(96% 0.005 250);
+  --text-dim: oklch(72% 0.015 250);
+  --text-mute: oklch(56% 0.02 252);
+
+  /* Lines & edges */
+  --border: oklch(32% 0.02 252);
+  --border-strong: oklch(42% 0.03 252);
+
+  /* Frosted-glass panel fills (theme-aware so the UI follows light/dark) */
+  --glass: oklch(17% 0.018 250 / 0.7);
+  --glass-strong: oklch(16% 0.018 250 / 0.85);
+  --topbar-grad-top: oklch(10% 0.02 250 / 0.72);
+  --accent-selection: oklch(30% 0.05 190 / 0.5);
+  --btn-on-accent: oklch(16% 0.02 250);
+
+  /* Brand / signal accent — turquoise, echoing Uzbek tilework */
+  --accent: oklch(80% 0.12 188);
+  --accent-strong: oklch(72% 0.14 190);
+  --accent-dim: oklch(46% 0.08 190);
+  --accent-glow: oklch(80% 0.12 188 / 0.28);
+
+  /* Traffic-semantic trio — reused for lights, congestion, states */
+  --go: oklch(78% 0.19 150);
+  --slow: oklch(82% 0.17 85);
+  --stop: oklch(65% 0.22 25);
+  --neutral: oklch(70% 0.02 252);
+
+  /* Typography */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Cascadia Code', ui-monospace, 'Consolas', monospace;
+
+  --text-xs: 0.6875rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.5rem;
+
+  /* Spacing scale */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+
+  /* Radius */
+  --radius-sm: 5px;
+  --radius: 9px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px oklch(0% 0 0 / 0.3);
+  --shadow: 0 6px 20px -6px oklch(0% 0 0 / 0.55);
+  --shadow-lg: 0 20px 50px -12px oklch(0% 0 0 / 0.7);
+
+  /* Motion */
+  --dur-fast: 120ms;
+  --dur: 200ms;
+  --dur-slow: 360ms;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Layout metrics */
+  --topbar-h: 52px;
+  --toolbar-w: 60px;
+  --sidebar-w: 336px;
+}
+
+/*
+ * Light theme — a clean daylight palette. Only the color tokens change; type,
+ * spacing, motion and layout are shared. Toggled via data-theme="light" on the
+ * document root.
+ */
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg-void: oklch(95% 0.005 250);
+  --bg-base: oklch(97% 0.004 250);
+  --bg-panel: oklch(99% 0.003 250);
+  --bg-raised: oklch(100% 0 0);
+  --bg-inset: oklch(93% 0.006 250);
+  --bg-hover: oklch(90% 0.012 250);
+
+  --text: oklch(26% 0.02 252);
+  --text-dim: oklch(40% 0.02 252);
+  --text-mute: oklch(54% 0.02 252);
+
+  --border: oklch(87% 0.01 252);
+  --border-strong: oklch(78% 0.016 252);
+
+  --glass: oklch(99% 0.004 250 / 0.74);
+  --glass-strong: oklch(99% 0.004 250 / 0.92);
+  --topbar-grad-top: oklch(97% 0.006 250 / 0.82);
+  --accent-selection: oklch(86% 0.07 190 / 0.55);
+  --btn-on-accent: oklch(100% 0 0);
+
+  /* Darker accent for legible turquoise on light surfaces */
+  --accent: oklch(58% 0.13 192);
+  --accent-strong: oklch(50% 0.14 194);
+  --accent-dim: oklch(82% 0.06 190);
+  --accent-glow: oklch(58% 0.13 192 / 0.22);
+
+  --go: oklch(56% 0.17 150);
+  --slow: oklch(64% 0.15 78);
+  --stop: oklch(56% 0.22 25);
+  --neutral: oklch(50% 0.02 252);
+
+  --shadow-sm: 0 1px 2px oklch(45% 0.02 252 / 0.12);
+  --shadow: 0 6px 20px -6px oklch(45% 0.03 252 / 0.2);
+  --shadow-lg: 0 20px 50px -12px oklch(45% 0.03 252 / 0.28);
+}

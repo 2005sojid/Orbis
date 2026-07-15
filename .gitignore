@@ -1,0 +1,22 @@
+node_modules
+dist
+dist-ssr
+*.local
+.DS_Store
+.vite
+coverage
+
+# Offline city bundles — generated. Rebuild with: npm run download-offline
+public/*/
+# Cached Overpass responses, so an interrupted download resumes.
+.osm-cache/
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

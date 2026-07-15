@@ -1,0 +1,43 @@
+{
+  "name": "tashkent-3d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive 3D map of Tashkent — MapLibre + OpenFreeMap, clickable buildings, dark style",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm run lint && npm run test",
+    "shot": "node scripts/shot.mjs",
+    "download-offline": "node scripts/download-offline.mjs",
+    "download-osm": "node scripts/download-offline.mjs --osm-only",
+    "audit-data": "node scripts/audit-data.mjs",
+    "audit-selection": "node scripts/audit-selection.mjs"
+  },
+  "dependencies": {
+    "maplibre-gl": "^4.7.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^9.39.5",
+    "eslint-plugin-jsx-a11y": "^6.10.2",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^15.15.0",
+    "playwright": "^1.61.1",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.63.0",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}
