@@ -162,6 +162,28 @@ export function mapStyle(mode: MapMode = 'online', theme: MapTheme = 'dark'): St
         paint: { 'fill-color': p.park, 'fill-opacity': 0.8 },
       },
 
+      // Footways, paths, steps and cycleways — OpenMapTiles folds them all into
+      // the `path` class. Faint and dashed so they read as pedestrian ways, not
+      // roads, and only from z16: at a city overview 15k+ of them would bury the
+      // streets. The zoom gate is on opacity, NOT the layer's minzoom: the
+      // offline source stops at z14, so a layer whose minzoom is above 14 never
+      // builds a render bucket for the (overzoomed) z14 tiles and stays blank at
+      // every zoom. minzoom 14 keeps it drawable; opacity hides it below z16.
+      // Click/hover gating to z16 is done in MapView (see roadLayersAt).
+      {
+        id: 'road-path',
+        type: 'line',
+        source: 'openmaptiles',
+        'source-layer': 'transportation',
+        filter: ['==', 'class', 'path'],
+        minzoom: 14,
+        paint: {
+          'line-color': p.roadSecondary,
+          'line-dasharray': [1.5, 1.75],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 16, 0.6, 18.5, 2.2],
+          'line-opacity': ['interpolate', ['linear'], ['zoom'], 15.6, 0, 16, 0.75],
+        },
+      },
       {
         id: 'road-minor',
         type: 'line',

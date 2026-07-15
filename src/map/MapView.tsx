@@ -34,6 +34,11 @@ import { setActiveMap } from './mapRef';
 import { INITIAL_VIEW, LANDMARKS, WORLD_MIN_ZOOM, OFFLINE_MIN_ZOOM, MAX_ZOOM } from '../config/city';
 
 const ROAD_LAYERS = ['road-major', 'road-secondary', 'road-minor'];
+// Footpaths are drawn only from z16 (mapStyle `road-path`), so they must only be
+// pickable from z16 too — below it they are invisible and would otherwise swallow
+// clicks meant for the streets beneath them.
+const PATH_LAYER_ID = 'road-path';
+const PATH_MIN_ZOOM = 16;
 const EMPTY_FC: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
 
 export function MapView() {
@@ -288,9 +293,12 @@ export function MapView() {
       // click. The box-picker accepts a click a few pixels off the line, and from
       // there the nearest OSM road can be the sidewalk running beside the street;
       // snapping onto the line (plus preferVehicular) keeps the card and the
-      // highlight on the road that was actually hit.
+      // highlight on the road that was actually hit. When the click landed on a
+      // footpath itself (a selectable layer from z16), footpaths stay eligible so
+      // it resolves to that path rather than jumping to a nearby street.
+      const clickedPath = String(f.properties?.class ?? '') === 'path';
       const snap = nearestOnLine(f.geometry, lngLat.lng, lngLat.lat) ?? [lngLat.lng, lngLat.lat];
-      enrichRoadAt(snap[0], snap[1], online, ac.signal, true)
+      enrichRoadAt(snap[0], snap[1], online, ac.signal, !clickedPath)
         .then(async (osm) => {
           if (seq !== clickSeq.current) return;
           // The tile carries a clipped piece of the street; the OSM way is the
@@ -323,7 +331,7 @@ export function MapView() {
           [pt.x - ROAD_HIT_TOL, pt.y - ROAD_HIT_TOL],
           [pt.x + ROAD_HIT_TOL, pt.y + ROAD_HIT_TOL],
         ],
-        { layers: ROAD_LAYERS },
+        { layers: map.getZoom() >= PATH_MIN_ZOOM ? [...ROAD_LAYERS, PATH_LAYER_ID] : ROAD_LAYERS },
       );
     const pickRoad = (pt: maplibregl.Point, lngLat: maplibregl.LngLat): MapGeoJSONFeature | null => {
       const rf = roadsAround(pt);
