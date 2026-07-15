@@ -180,41 +180,11 @@ export function MapView() {
     // the shell can be trusted to match what is on screen.
     map.on('idle', rebuildSelection);
 
-    const selectBuilding = (pick: Pick, pt: maplibregl.Point) => {
-      setSel('sel-road', EMPTY_FC);
-      // Drop the hover preview: leaving its translucent shell on top of the
-      // selection washes out the selection colour and, because the two shells
-      // sit on the same walls, makes them shimmer against each other.
-      selectedKey = `tile:${pick.polygon.coordinates[0][0]}`;
-      // Forget the previous selection *now*. It used to be replaced only once the
-      // new building's OSM lookup came back with something, so clicking a building
-      // OSM knows nothing about left the old one stored — and the next rebuild
-      // (any tile load, any zoom) redrew the highlight on the *previous* building
-      // while the card described the new one.
-      selection = null;
-      clearHover();
-      const props = pick.feature.properties ?? {};
-      const h = Number(props.render_height);
-      const mh = Number(props.render_min_height);
-      const tileHeight = Number.isFinite(h) && h > 0 ? h : null;
-      const tileBase = Number.isFinite(mh) ? mh : 0;
-
-      // Show the tile fragment immediately, then replace it with the real OSM
-      // footprint(s) as soon as the lookup lands (instantly, from local data).
-      setSel('sel-building', fc({ type: 'Feature', geometry: inflate(pick.polygon), properties: props }));
-      const center = pick.at;
-
-      const info: BuildingInfo = {
-        lngLat: center,
-        height: tileHeight,
-        minHeight: tileBase,
-        tags: {},
-        pois: [],
-        enriching: true,
-      };
-      useStore.getState().selectBuilding(info);
-      void pt;
-
+    // The async half of selecting a building: resolve its OSM footprint(s) at the
+    // clicked point, build the highlight, and fill in the card. Shared by a fresh
+    // click and by the "whole structure / single part" toggle, which re-runs it in
+    // place on the open selection so the change shows without needing another click.
+    const enrichBuildingSelection = (center: [number, number], tileHeight: number | null, tileBase: number) => {
       const seq = ++clickSeq.current;
       enrichAbort.current?.abort();
       const ac = new AbortController();
@@ -251,6 +221,43 @@ export function MapView() {
           });
         })
         .catch(() => seq === clickSeq.current && useStore.getState().enrichSelected({ enriching: false }));
+    };
+
+    const selectBuilding = (pick: Pick, pt: maplibregl.Point) => {
+      setSel('sel-road', EMPTY_FC);
+      // Drop the hover preview: leaving its translucent shell on top of the
+      // selection washes out the selection colour and, because the two shells
+      // sit on the same walls, makes them shimmer against each other.
+      selectedKey = `tile:${pick.polygon.coordinates[0][0]}`;
+      // Forget the previous selection *now*. It used to be replaced only once the
+      // new building's OSM lookup came back with something, so clicking a building
+      // OSM knows nothing about left the old one stored — and the next rebuild
+      // (any tile load, any zoom) redrew the highlight on the *previous* building
+      // while the card described the new one.
+      selection = null;
+      clearHover();
+      const props = pick.feature.properties ?? {};
+      const h = Number(props.render_height);
+      const mh = Number(props.render_min_height);
+      const tileHeight = Number.isFinite(h) && h > 0 ? h : null;
+      const tileBase = Number.isFinite(mh) ? mh : 0;
+
+      // Show the tile fragment immediately, then replace it with the real OSM
+      // footprint(s) as soon as the lookup lands (instantly, from local data).
+      setSel('sel-building', fc({ type: 'Feature', geometry: inflate(pick.polygon), properties: props }));
+      const center = pick.at;
+
+      const info: BuildingInfo = {
+        lngLat: center,
+        height: tileHeight,
+        minHeight: tileBase,
+        tags: {},
+        pois: [],
+        enriching: true,
+      };
+      useStore.getState().selectBuilding(info);
+      void pt;
+      enrichBuildingSelection(center, tileHeight, tileBase);
     };
 
     const selectRoad = (f: MapGeoJSONFeature, lngLat: maplibregl.LngLat) => {
@@ -531,8 +538,19 @@ export function MapView() {
     // React to selection dismissal + online/offline mode + light/dark switches.
     let currentMode = useStore.getState().mode;
     let currentTheme = useStore.getState().theme;
+    let currentWhole = useStore.getState().wholeBuilding;
     const unsub = useStore.subscribe((s) => {
       if (!s.selected && !s.selectedRoad) clearHighlights();
+      // Flipping "whole structure / single part" re-runs the open building
+      // selection in place, so the card and highlight update immediately instead
+      // of only on the next click.
+      if (s.wholeBuilding !== currentWhole) {
+        currentWhole = s.wholeBuilding;
+        if (s.selected) {
+          useStore.getState().enrichSelected({ enriching: true });
+          enrichBuildingSelection(s.selected.lngLat, s.selected.height, s.selected.minHeight ?? 0);
+        }
+      }
       if (s.mode !== currentMode || s.theme !== currentTheme) {
         const modeChanged = s.mode !== currentMode;
         currentMode = s.mode;
