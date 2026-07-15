@@ -3,7 +3,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// Vite + React config for the Toshkent 3D map.
+// Vite + React config for Orbis — a 3D OSM city map.
 // Vitest covers the pure logic (OSM tag parsing, click geometry, spatial index,
 // footprint geometry, shell building) in a node environment; the map surface
 // itself is exercised by scripts/shot.mjs.
@@ -19,8 +19,8 @@ export default defineConfig({
       injectRegister: 'auto',
       includeAssets: ['icon.svg', 'icon-maskable.svg'],
       manifest: {
-        name: 'Toshkent 3D — интерактивная карта Ташкента',
-        short_name: 'Toshkent 3D',
+        name: 'Orbis — 3D-карта Ташкента',
+        short_name: 'Orbis',
         description: '3D-карта Ташкента на данных OpenStreetMap. Работает офлайн.',
         lang: 'ru',
         dir: 'ltr',

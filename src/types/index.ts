@@ -1,4 +1,4 @@
-/** Domain types for the Toshkent 3D viewer. */
+/** Domain types for Orbis. */
 import type { Tags } from '../lib/osmTags';
 
 /** A POI (café, shop, museum…) found inside a clicked building's footprint. */

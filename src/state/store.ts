@@ -1,4 +1,4 @@
-/** App store for the Tashkent 3D viewer (Zustand). */
+/** App store for Orbis (Zustand). */
 import { create } from 'zustand';
 import type { BuildingInfo, RoadInfo } from '../types';
 import type { MapMode, MapTheme } from '../map/mapStyle';

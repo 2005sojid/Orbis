@@ -1,9 +1,9 @@
 {
-  "name": "tashkent-3d",
+  "name": "orbis",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Interactive 3D map of Tashkent — MapLibre + OpenFreeMap, clickable buildings, dark style",
+  "description": "Orbis — offline-first 3D city map on OpenStreetMap data (MapLibre + OpenFreeMap). Clickable buildings and streets; ships with Tashkent.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
