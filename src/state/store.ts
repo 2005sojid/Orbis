@@ -47,7 +47,10 @@ export const useStore = create<AppState>((set) => ({
   selectedRoad: null,
   activeLandmark: null,
   labels: true,
-  mode: 'online',
+  // Offline-first: the app boots on the local city bundle and never needs the
+  // network. App.tsx falls back to 'online' only if no bundle is present, so a
+  // build without `npm run download-offline` still shows something.
+  mode: 'offline',
   theme: 'dark',
   offlineAvailable: false,
   offlineStatus: 'idle',

@@ -18,10 +18,16 @@ export function App() {
     document.title = `${CITY_NAME} 3D — интерактивная карта`;
     offlineAvailable().then((has) => {
       setOfflineAvailable(has);
+      // Offline is the default mode. If the local bundle is missing (e.g. a build
+      // where `npm run download-offline` was never run), fall back to online so
+      // the map still works instead of requesting tiles that 404.
+      if (!has) {
+        useStore.getState().setMode('online');
+        return;
+      }
       // Warm the search index and the data under the opening view while the user
       // is still watching the intro fly-in, so the first click or query doesn't
       // pay for it. Deferred to idle so it never competes with the first paint.
-      if (!has) return;
       const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1200));
       idle(() => {
         preloadOfflineData();

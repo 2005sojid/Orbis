@@ -505,48 +505,24 @@
   background: oklch(98% 0.01 190);
 }
 
-/* ---------- Online / offline mode switch ---------- */
-.mode-switch {
-  display: inline-flex;
-  padding: 2px;
-  gap: 2px;
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-}
-.mode-btn {
+/* ---------- Offline indicator ---------- */
+.mode-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 11px;
   border-radius: var(--radius-pill);
   font-size: var(--text-sm);
-  color: var(--text-mute);
-  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
-}
-.mode-btn:hover:not(:disabled) {
   color: var(--text-dim);
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
 }
-.mode-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.mode-btn.is-active {
-  background: var(--bg-raised);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-}
-.mode-btn.is-active::before {
-  content: '';
+.mode-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--go);
   box-shadow: 0 0 6px var(--go);
-}
-.mode-switch.is-offline .mode-btn.is-active::before {
-  background: var(--slow);
-  box-shadow: 0 0 6px var(--slow);
 }
 
 /* ---------- Search ---------- */
