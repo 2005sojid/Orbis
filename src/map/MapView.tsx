@@ -305,6 +305,42 @@ export function MapView() {
         .catch(() => seq === clickSeq.current && useStore.getState().enrichRoad({ enriching: false }));
     };
 
+    // Thin road lines are hard to hit with a single-pixel query — worst at a
+    // steep pitch, where roads compress on screen to a sliver and a click that
+    // looks dead-on lands a pixel to the side. So the pick samples a small box
+    // around the cursor and keeps the road nearest to it, which makes roads
+    // selectable from any angle instead of only when aimed exactly at the line.
+    const ROAD_HIT_TOL = 6;
+    const roadsAround = (pt: maplibregl.Point): MapGeoJSONFeature[] =>
+      map.queryRenderedFeatures(
+        [
+          [pt.x - ROAD_HIT_TOL, pt.y - ROAD_HIT_TOL],
+          [pt.x + ROAD_HIT_TOL, pt.y + ROAD_HIT_TOL],
+        ],
+        { layers: ROAD_LAYERS },
+      );
+    const pickRoad = (pt: maplibregl.Point, lngLat: maplibregl.LngLat): MapGeoJSONFeature | null => {
+      const rf = roadsAround(pt);
+      if (rf.length <= 1) return rf[0] ?? null;
+      // Several segments fall in the box; keep the one whose rendered line passes
+      // closest to the actual click pixel.
+      let best = rf[0];
+      let bestD = Infinity;
+      for (const f of rf) {
+        const line = subLineAt(f.geometry, lngLat.lng, lngLat.lat);
+        if (!line) continue;
+        for (const [lng, lat] of line.coordinates) {
+          const p = map.project([lng, lat]);
+          const d = Math.hypot(p.x - pt.x, p.y - pt.y);
+          if (d < bestD) {
+            bestD = d;
+            best = f;
+          }
+        }
+      }
+      return best;
+    };
+
     // Hover previews exactly what a click will select (same ray-cast, same OSM
     // footprint), so you can aim before clicking.
     //
@@ -343,7 +379,7 @@ export function MapView() {
       const pick = bf.length > 0 ? pickBuildingFootprint(map, bf, pt) : null;
       if (!pick) {
         clearHover();
-        const overRoad = map.queryRenderedFeatures(pt, { layers: ROAD_LAYERS }).length > 0;
+        const overRoad = roadsAround(pt).length > 0;
         map.getCanvas().style.cursor = overRoad ? 'pointer' : '';
         return;
       }
@@ -396,8 +432,8 @@ export function MapView() {
       const bf = map.queryRenderedFeatures(e.point, { layers: [BUILDING_LAYER_ID] });
       const pick = bf.length > 0 ? pickBuildingFootprint(map, bf, e.point) : null;
       if (pick) return selectBuilding(pick, e.point);
-      const rf = map.queryRenderedFeatures(e.point, { layers: ROAD_LAYERS });
-      if (rf.length > 0) return selectRoad(rf[0], e.lngLat);
+      const road = pickRoad(e.point, e.lngLat);
+      if (road) return selectRoad(road, e.lngLat);
       selectedKey = '';
       useStore.getState().clearSelected();
     });
