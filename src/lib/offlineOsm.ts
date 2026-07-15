@@ -296,10 +296,30 @@ export async function offlineBuildingAt(lng: number, lat: number, whole = true):
   };
 }
 
-export async function offlineRoadAt(lng: number, lat: number): Promise<RoadOsm | null> {
+// Pedestrian ways that share the road bundle but are never rendered as clickable
+// road lines. A click always lands on a *rendered* (vehicular) road, so when the
+// caller says so, one of these must not win the lookup just by being a metre
+// closer — that is what made clicking a street pop up the sidewalk beside it.
+const PED_HIGHWAY = new Set([
+  'footway', 'path', 'steps', 'pedestrian', 'cycleway', 'bridleway', 'corridor', 'platform',
+]);
+
+/**
+ * The road nearest a point, within ~30 m. With `preferVehicular` (set when the
+ * click resolved a rendered road), a sidewalk/footpath can only win if there is
+ * no drivable road nearby — otherwise the drivable one is kept even when a
+ * footway lies a little closer.
+ */
+export async function offlineRoadAt(
+  lng: number,
+  lat: number,
+  preferVehicular = false,
+): Promise<RoadOsm | null> {
   const cells = await cellsNear(lng, lat);
   let best: OfflineRoad | null = null;
   let bestD = 0.0003; // ~30 m
+  let veh: OfflineRoad | null = null;
+  let vehD = 0.0003;
   for (const cell of cells) {
     for (const i of cellsAround(cell.roadGrid, lng, lat, 1)) {
       const r = cell.roads[i];
@@ -308,10 +328,15 @@ export async function offlineRoadAt(lng: number, lat: number): Promise<RoadOsm |
         bestD = d;
         best = r;
       }
+      if (d < vehD && !PED_HIGHWAY.has(r.tags.highway ?? '')) {
+        vehD = d;
+        veh = r;
+      }
     }
   }
-  if (!best) return null;
-  return { ...parseRoadTags(best.tags), osmId: `way/${best.id}`, line: best.line };
+  const chosen = preferVehicular && veh ? veh : best;
+  if (!chosen) return null;
+  return { ...parseRoadTags(chosen.tags), osmId: `way/${chosen.id}`, line: chosen.line };
 }
 
 /** Is there local building data at this point at all? Used to tell "no building

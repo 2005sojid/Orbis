@@ -24,7 +24,7 @@ import { fetchBuildingAt, type BuildingShape } from '../lib/osmBuilding';
 import { fetchRoadAt } from '../lib/osmRoad';
 import { enrichBuildingAt, enrichRoadAt, localBuildingAt, hasLocalData } from '../lib/enrich';
 import { offlineCameraBounds, preloadAround, prepareOffline } from '../lib/offlineOsm';
-import { subLineAt } from '../lib/pickGeometry';
+import { subLineAt, nearestOnLine } from '../lib/pickGeometry';
 import { inflate, fc } from '../lib/buildingGeometry';
 import { pickBuildingFootprint, type Pick } from './pickBuilding';
 import { buildShell } from './buildShell';
@@ -284,7 +284,13 @@ export function MapView() {
       const ac = new AbortController();
       enrichAbort.current = ac;
       const online = useStore.getState().mode === 'online';
-      enrichRoadAt(lngLat.lng, lngLat.lat, online, ac.signal)
+      // Look the OSM way up from a point *on the clicked road line*, not the raw
+      // click. The box-picker accepts a click a few pixels off the line, and from
+      // there the nearest OSM road can be the sidewalk running beside the street;
+      // snapping onto the line (plus preferVehicular) keeps the card and the
+      // highlight on the road that was actually hit.
+      const snap = nearestOnLine(f.geometry, lngLat.lng, lngLat.lat) ?? [lngLat.lng, lngLat.lat];
+      enrichRoadAt(snap[0], snap[1], online, ac.signal, true)
         .then(async (osm) => {
           if (seq !== clickSeq.current) return;
           // The tile carries a clipped piece of the street; the OSM way is the
@@ -323,19 +329,19 @@ export function MapView() {
       const rf = roadsAround(pt);
       if (rf.length <= 1) return rf[0] ?? null;
       // Several segments fall in the box; keep the one whose rendered line passes
-      // closest to the actual click pixel.
+      // closest to the click pixel — measured to the nearest point *on* the line,
+      // not its nearest vertex, so a long straight segment is not misjudged by
+      // where its corners happen to fall.
       let best = rf[0];
       let bestD = Infinity;
       for (const f of rf) {
-        const line = subLineAt(f.geometry, lngLat.lng, lngLat.lat);
-        if (!line) continue;
-        for (const [lng, lat] of line.coordinates) {
-          const p = map.project([lng, lat]);
-          const d = Math.hypot(p.x - pt.x, p.y - pt.y);
-          if (d < bestD) {
-            bestD = d;
-            best = f;
-          }
+        const near = nearestOnLine(f.geometry, lngLat.lng, lngLat.lat);
+        if (!near) continue;
+        const p = map.project(near);
+        const d = Math.hypot(p.x - pt.x, p.y - pt.y);
+        if (d < bestD) {
+          bestD = d;
+          best = f;
         }
       }
       return best;

@@ -31,8 +31,9 @@ export async function enrichRoadAt(
   lat: number,
   online: boolean,
   signal?: AbortSignal,
+  preferVehicular = false,
 ): Promise<RoadOsm | null> {
-  if (await hasLocalData(lng, lat)) return offlineRoadAt(lng, lat);
+  if (await hasLocalData(lng, lat)) return offlineRoadAt(lng, lat, preferVehicular);
   return online ? fetchRoadAt(lng, lat, signal) : null;
 }
 

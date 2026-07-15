@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { pointInRing, subPolygonAt, subLineAt, pickPolygon, polygonCentroid } from './pickGeometry';
+import {
+  pointInRing,
+  subPolygonAt,
+  subLineAt,
+  nearestOnLine,
+  pickPolygon,
+  polygonCentroid,
+} from './pickGeometry';
 
 const squareA: number[][] = [
   [0, 0],
@@ -80,5 +87,47 @@ describe('subLineAt', () => {
     expect(near0?.coordinates[0][1]).toBe(0);
     const near5 = subLineAt(multi, 5, 4.8);
     expect(near5?.coordinates[0][1]).toBe(5);
+  });
+});
+
+describe('nearestOnLine', () => {
+  const horizontal: GeoJSON.Geometry = {
+    type: 'LineString',
+    coordinates: [
+      [0, 0],
+      [10, 0],
+    ],
+  };
+
+  it('projects the point onto the segment (not just onto a vertex)', () => {
+    // Point above the middle of the line snaps straight down to it.
+    expect(nearestOnLine(horizontal, 4, 3)).toEqual([4, 0]);
+  });
+
+  it('clamps to the segment endpoints', () => {
+    expect(nearestOnLine(horizontal, -5, 2)).toEqual([0, 0]);
+    expect(nearestOnLine(horizontal, 99, -2)).toEqual([10, 0]);
+  });
+
+  it('snaps to the closest of several line components', () => {
+    const multi: GeoJSON.Geometry = {
+      type: 'MultiLineString',
+      coordinates: [
+        [
+          [0, 0],
+          [10, 0],
+        ],
+        [
+          [0, 5],
+          [10, 5],
+        ],
+      ],
+    };
+    // Nearer the y=5 line: snaps onto it, not the y=0 one.
+    expect(nearestOnLine(multi, 5, 4.8)).toEqual([5, 5]);
+  });
+
+  it('returns null for non-line geometry', () => {
+    expect(nearestOnLine({ type: 'Point', coordinates: [1, 1] }, 0, 0)).toBeNull();
   });
 });

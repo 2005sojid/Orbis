@@ -91,6 +91,44 @@ export function polygonCentroid(poly: GeoJSON.Polygon): [number, number] {
   return [x / ring.length, y / ring.length];
 }
 
+/** Closest point on segment a-b to (px,py), as [x,y]. */
+function closestOnSegment(px: number, py: number, a: number[], b: number[]): [number, number] {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len2 = dx * dx + dy * dy;
+  let t = len2 === 0 ? 0 : ((px - a[0]) * dx + (py - a[1]) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return [a[0] + t * dx, a[1] + t * dy];
+}
+
+/**
+ * The closest point on a line / multi-line geometry to (lng, lat), in lng/lat.
+ * Used to snap a click onto the road it actually hit, so the follow-up OSM
+ * lookup resolves *that* road instead of a sidewalk a few metres to the side.
+ * Null for non-line geometry.
+ */
+export function nearestOnLine(geom: GeoJSON.Geometry, lng: number, lat: number): [number, number] | null {
+  const lines =
+    geom.type === 'LineString'
+      ? [geom.coordinates]
+      : geom.type === 'MultiLineString'
+        ? geom.coordinates
+        : [];
+  let best: [number, number] | null = null;
+  let bestDist = Infinity;
+  for (const line of lines) {
+    for (let i = 1; i < line.length; i++) {
+      const p = closestOnSegment(lng, lat, line[i - 1], line[i]);
+      const d = Math.hypot(lng - p[0], lat - p[1]);
+      if (d < bestDist) {
+        bestDist = d;
+        best = p;
+      }
+    }
+  }
+  return best;
+}
+
 /** The nearest line component of the feature to the point, or null. */
 export function subLineAt(geom: GeoJSON.Geometry, lng: number, lat: number): GeoJSON.LineString | null {
   if (geom.type === 'LineString') return geom;
