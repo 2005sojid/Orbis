@@ -49,6 +49,10 @@ export function MapView() {
 
   useEffect(() => {
     if (!containerRef.current) return;
+    // Read the URL hash *before* creating the map: with `hash: true` MapLibre
+    // starts writing the camera into it immediately, so this is the only moment
+    // that can tell a fresh visit from a shared deep link.
+    const hadInitialHash = window.location.hash.length > 1;
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: mapStyle(useStore.getState().mode, useStore.getState().theme),
@@ -57,12 +61,15 @@ export function MapView() {
       pitch: 24,
       bearing: INITIAL_VIEW.bearing,
       maxPitch: 78,
-      // Default mode is online → the whole world is navigable. Offline mode
-      // applies the city bounds dynamically (see the mode subscription below).
+      // Camera reach is set from the active mode below; offline locks it to the
+      // city, online opens the whole world (the fallback when no bundle exists).
       minZoom: WORLD_MIN_ZOOM,
       maxZoom: MAX_ZOOM,
       antialias: true,
       attributionControl: false,
+      // Sync the camera to the URL hash (#zoom/lat/lng/bearing/pitch) so a view
+      // can be shared or bookmarked and restored exactly.
+      hash: true,
     });
     mapRef.current = map;
     setActiveMap(map);
@@ -508,13 +515,17 @@ export function MapView() {
     map.on('load', () => {
       installOverlays();
       applyCameraLimits(useStore.getState().mode);
-      map.easeTo({
-        center: INITIAL_VIEW.center,
-        zoom: INITIAL_VIEW.zoom,
-        pitch: INITIAL_VIEW.pitch,
-        bearing: INITIAL_VIEW.bearing,
-        duration: 2600,
-      });
+      // A shared deep link (#zoom/lat/lng/…) already positions the camera; only
+      // play the cinematic reveal on a fresh visit with no location in the URL.
+      if (!hadInitialHash) {
+        map.easeTo({
+          center: INITIAL_VIEW.center,
+          zoom: INITIAL_VIEW.zoom,
+          pitch: INITIAL_VIEW.pitch,
+          bearing: INITIAL_VIEW.bearing,
+          duration: 2600,
+        });
+      }
     });
 
     // React to selection dismissal + online/offline mode + light/dark switches.
