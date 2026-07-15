@@ -135,12 +135,16 @@ src/
   config/city.ts        активный город (VITE_CITY или cities.json → active)
   map/
     mapStyle.ts         стиль поверх OpenFreeMap (тёмный/светлый, подписи)
-    MapView.tsx         MapLibre, 3D-здания, hover/click, подсветка, камера
+    MapView.tsx         MapLibre: источники, слои, hover/click, камера (обвязка)
+    pickBuilding.ts     3D-выбор здания под кликом (луч камеры сквозь призмы)
+    buildShell.ts       построение подсветки из тайлов и контуров OSM (чистая)
+    mapKeyboardNav.ts   WASD-камера: движение, поворот, наклон
     mapRef.ts           мост к живому экземпляру карты
   lib/
     osmTags.ts          сырые теги OSM → строки карточки (переводы, ссылки)
     offlineOsm.ts       пакет города: ячейки, клик, POI, поиск
     buildingCluster.ts  сборка постройки из соприкасающихся частей OSM
+    buildingGeometry.ts геометрия контура: inflate, площадь, вход луча (чистая)
     spatialIndex.ts     равномерная сетка для точечных запросов
     enrich.ts           local-first стратегия обогащения
     geocode.ts          поиск: локальные данные + Nominatim
@@ -148,9 +152,13 @@ src/
     osmBuilding.ts      здание из Overpass · osmRoad.ts — дорога из Overpass
   state/store.ts        Zustand: выбранный объект, точка, тема, режим, «целиком»
   components/           TopBar · SearchBox · LandmarksPanel · BuildingCard ·
-                        RoadCard · InfoRows · ControlsHint · ui · icons
+                        RoadCard · InfoRows · ControlsHint · ErrorBoundary · ui · icons
   types/index.ts        BuildingInfo · RoadInfo · PoiHit
 ```
+
+Чистые модули (`buildingGeometry`, `buildShell`, `pickGeometry`, `buildingCluster`,
+`spatialIndex`, `osmTags`) покрыты юнит-тестами — вся геометрия выбора и подсветки
+проверяется без живой карты (`npm test`).
 
 ## Локально / офлайн
 
