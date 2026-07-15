@@ -8,6 +8,12 @@
  * never sit coplanar with the building underneath (no z-fighting), and it is
  * built from the *OSM* footprints, one feature per part at its own height, so a
  * tower highlights as a tower and not as a solid block.
+ *
+ * The pure maths lives in its own modules so it can be unit-tested without a
+ * live map: footprint geometry in `lib/buildingGeometry`, 3D click resolution in
+ * `map/pickBuilding`, the highlight builder in `map/buildShell`, and the WASD
+ * camera in `map/mapKeyboardNav`. What remains here is the wiring: the map
+ * instance, its sources and layers, and the event handlers between them.
  */
 import { useEffect, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
@@ -18,185 +24,17 @@ import { fetchBuildingAt, type BuildingShape } from '../lib/osmBuilding';
 import { fetchRoadAt } from '../lib/osmRoad';
 import { enrichBuildingAt, enrichRoadAt, localBuildingAt, hasLocalData } from '../lib/enrich';
 import { offlineCameraBounds, preloadAround, prepareOffline } from '../lib/offlineOsm';
-import { pointInRing, polygonCentroid, subPolygonAt, subLineAt } from '../lib/pickGeometry';
+import { subLineAt } from '../lib/pickGeometry';
+import { inflate, fc } from '../lib/buildingGeometry';
+import { pickBuildingFootprint, type Pick } from './pickBuilding';
+import { buildShell } from './buildShell';
+import { installKeyboardNav } from './mapKeyboardNav';
 import { mapStyle, BUILDING_LAYER_ID, BUILDING_SOURCE, BUILDING_SOURCE_LAYER, LABEL_LAYER_IDS } from './mapStyle';
 import { setActiveMap } from './mapRef';
 import { INITIAL_VIEW, LANDMARKS, WORLD_MIN_ZOOM, OFFLINE_MIN_ZOOM, MAX_ZOOM } from '../config/city';
 
 const ROAD_LAYERS = ['road-major', 'road-secondary', 'road-minor'];
 const EMPTY_FC: GeoJSON.FeatureCollection = { type: 'FeatureCollection', features: [] };
-/**
- * How far the highlight shell stands off the building's own walls, in metres.
- *
- * This used to be a *percentage* (1.2% outward). On a 20 m-wide building that is
- * a 12 cm gap — far too little: the shell's walls end up all but coplanar with
- * the building's, the depth buffer cannot decide which is in front, and the
- * highlight breaks into shimmering speckle as the camera moves. A fixed metric
- * offset gives every building, large or small, the same clean separation.
- */
-const OFFSET_M = 0.4;
-
-const M_PER_DEG_LAT = 111_320;
-
-/**
- * Grow a footprint outward by a fixed distance, offsetting every edge along its
- * own outward normal (a miter offset).
- *
- * The previous version pushed each vertex away from the polygon's *centroid*.
- * That only works for convex shapes: on an L- or U-shaped building the vertices
- * of the inner corner point back toward the centroid, so they were dragged
- * *inward*, the shell folded over itself, and the highlight ended up covering
- * part of the building while its walls sat exactly on the building's own — which
- * is what produced both the half-lit footprint and the shimmering moiré on the
- * wall.
- */
-function inflate(geom: GeoJSON.Geometry, metres = OFFSET_M): GeoJSON.Geometry {
-  const growRing = (ring: number[][]): number[][] => {
-    if (ring.length < 4) return ring;
-    // Work in a locally metric frame: longitude degrees shrink with latitude.
-    const lat = ring[0][1];
-    const kx = Math.max(0.1, Math.cos((lat * Math.PI) / 180));
-    const pts = ring.slice(0, -1); // drop the repeated closing vertex
-    const n = pts.length;
-
-    // Ring orientation decides which side of an edge is "out".
-    let area = 0;
-    for (let i = 0; i < n; i++) {
-      const [x1, y1] = pts[i];
-      const [x2, y2] = pts[(i + 1) % n];
-      area += x1 * y2 - x2 * y1;
-    }
-    const sign = area >= 0 ? 1 : -1;
-
-    /** Outward unit normal of the edge a→b, in the metric frame. */
-    const normal = (a: number[], b: number[]): [number, number] => {
-      const dx = (b[0] - a[0]) * kx;
-      const dy = b[1] - a[1];
-      const len = Math.hypot(dx, dy) || 1;
-      return [(sign * dy) / len, (-sign * dx) / len];
-    };
-
-    const dLat = metres / M_PER_DEG_LAT;
-    const out: number[][] = [];
-    for (let i = 0; i < n; i++) {
-      const prev = pts[(i - 1 + n) % n];
-      const cur = pts[i];
-      const next = pts[(i + 1) % n];
-      const n1 = normal(prev, cur);
-      const n2 = normal(cur, next);
-      let bx = n1[0] + n2[0];
-      let by = n1[1] + n2[1];
-      const blen = Math.hypot(bx, by);
-      if (blen < 1e-9) {
-        // A spike: the two edges double back. Use one normal as-is.
-        bx = n1[0];
-        by = n1[1];
-      } else {
-        bx /= blen;
-        by /= blen;
-      }
-      // Miter length keeps the offset distance constant along both edges, but is
-      // clamped so a needle-thin corner cannot shoot off into the distance.
-      const cos = Math.max(0.25, bx * n1[0] + by * n1[1]);
-      const step = dLat / cos;
-      out.push([cur[0] + (bx * step) / kx, cur[1] + by * step]);
-    }
-    out.push(out[0]);
-    return out;
-  };
-  if (geom.type === 'Polygon') return { type: 'Polygon', coordinates: geom.coordinates.map(growRing) };
-  if (geom.type === 'MultiPolygon') {
-    return { type: 'MultiPolygon', coordinates: geom.coordinates.map((poly) => poly.map(growRing)) };
-  }
-  return geom;
-}
-
-function fc(feature: GeoJSON.Feature): GeoJSON.FeatureCollection {
-  return { type: 'FeatureCollection', features: [feature] };
-}
-
-/** Ring area in square metres. */
-function ringArea(ring: number[][]): number {
-  if (ring.length < 4) return 0;
-  const kx = Math.max(0.1, Math.cos((ring[0][1] * Math.PI) / 180)) * M_PER_DEG_LAT;
-  let a = 0;
-  for (let i = 0; i < ring.length - 1; i++) {
-    const [x1, y1] = ring[i];
-    const [x2, y2] = ring[i + 1];
-    a += x1 * kx * (y2 * M_PER_DEG_LAT) - x2 * kx * (y1 * M_PER_DEG_LAT);
-  }
-  return Math.abs(a) / 2;
-}
-
-/** Ring perimeter in metres. */
-function ringPerimeter(ring: number[][]): number {
-  const kx = Math.max(0.1, Math.cos((ring[0][1] * Math.PI) / 180)) * M_PER_DEG_LAT;
-  let len = 0;
-  for (let i = 0; i < ring.length - 1; i++) {
-    const dx = (ring[i + 1][0] - ring[i][0]) * kx;
-    const dy = (ring[i + 1][1] - ring[i][1]) * M_PER_DEG_LAT;
-    len += Math.hypot(dx, dy);
-  }
-  return len;
-}
-
-/**
- * Where a segment first enters a ring, as a fraction of its length (0 = at `a`),
- * or null if it never does.
- *
- * Used to intersect the camera ray with a building's footprint exactly, instead
- * of sampling points along it and hoping one lands inside.
- */
-function segmentEntry(ring: [number, number][], a: [number, number], b: [number, number]): number | null {
-  if (pointInRing(ring, a[0], a[1])) return 0;
-  const dx = b[0] - a[0];
-  const dy = b[1] - a[1];
-  let best: number | null = null;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [x1, y1] = ring[j];
-    const [x2, y2] = ring[i];
-    const ex = x2 - x1;
-    const ey = y2 - y1;
-    const denom = dx * ey - dy * ex;
-    if (Math.abs(denom) < 1e-18) continue; // parallel
-    const s = ((x1 - a[0]) * ey - (y1 - a[1]) * ex) / denom; // along the segment
-    const u = ((x1 - a[0]) * dy - (y1 - a[1]) * dx) / denom; // along the edge
-    if (s < 0 || s > 1 || u < 0 || u > 1) continue;
-    if (best == null || s < best) best = s;
-  }
-  return best;
-}
-
-/** Below this a footprint is degenerate data, not a building. */
-const MIN_PIECE_M2 = 0.2;
-
-/**
- * How much of a tile polygon has to lie inside the selected building before the
- * highlight adopts it, as a share of its outline.
- *
- * Two failures bound this number. Too high, and a building whose OSM outline and
- * tile geometry disagree slightly gets no tile adopted at all — it falls back to
- * one flat height for an outline the map actually draws as two volumes (84 m and
- * 88 m), so the shell sinks into its own roof. Too low, and a tile that fuses a
- * whole terrace of townhouses into one polygon gets adopted for a single house
- * and the highlight spills onto the neighbours (a terraced house is ~1/6 of such
- * a polygon, so anything above ~0.3 rejects it).
- */
-const TILE_INSIDE_SHARE = 0.6;
-
-/**
- * How far to push *this* footprint out.
- *
- * A blanket 40 cm is right for a building and wrong for a sliver: OSM has plenty
- * of narrow parts (a canopy, a tower's mast), and pushing the two long sides of a
- * strip 40 cm apart turns it inside out — its own faces then fight in the depth
- * buffer and the highlight breaks into hatched moiré. So the offset is capped at
- * a fraction of the shape's own width (area / perimeter ≈ half-width).
- */
-function offsetFor(ring: number[][]): number {
-  const halfWidth = ringArea(ring) / Math.max(ringPerimeter(ring), 0.01);
-  return Math.min(OFFSET_M, Math.max(0.03, halfWidth * 0.4));
-}
 
 export function MapView() {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -276,198 +114,22 @@ export function MapView() {
       selection = null;
     };
 
-    // In a tilted view a tall roof projects to a ground point behind the real
-    // footprint. Shift the screen click down by the building's on-screen height,
-    // Which building footprint a click resolves to, via true 3D ray-casting:
-    // cast the camera ray through the click and find the frontmost building
-    // prism (footprint × height) it enters. Correct for tall roofs and merged
-    // tiles at any screen position, unlike a flat ground unprojection.
-    // `at` is the ground point *inside* the building where the ray hit it. The
-    // OSM lookup has to use that, not the fragment's centroid: tiles cut a
-    // building into pieces, and a piece's centroid can land outside the real
-    // footprint — which came back as "this building has no tags".
-    type Pick = { polygon: GeoJSON.Polygon; feature: MapGeoJSONFeature; at: [number, number] };
-    const pickBuildingFootprint = (features: MapGeoJSONFeature[], pt: maplibregl.Point): Pick | null => {
-      const gLL = map.unproject(pt);
-      const ground = maplibregl.MercatorCoordinate.fromLngLat([gLL.lng, gLL.lat], 0);
-      const tr = (
-        map as unknown as {
-          transform?: { getCameraPosition?: () => { lngLat: { lng: number; lat: number }; altitude: number } };
-        }
-      ).transform;
-      const camInfo = tr?.getCameraPosition?.();
-      const camPos = camInfo
-        ? maplibregl.MercatorCoordinate.fromLngLat([camInfo.lngLat.lng, camInfo.lngLat.lat], camInfo.altitude)
-        : null;
-
-      // Exact ground containment across every feature — the fallback when there
-      // is no camera transform or the ray finds nothing (very low buildings).
-      const groundPick = (): Pick | null => {
-        for (const feature of features) {
-          const polygon = subPolygonAt(feature.geometry, gLL.lng, gLL.lat);
-          if (polygon) return { polygon, feature, at: [gLL.lng, gLL.lat] };
-        }
-        return null;
-      };
-      if (!camPos || camPos.z === ground.z) return groundPick();
-
-      const dx = ground.x - camPos.x;
-      const dy = ground.y - camPos.y;
-      const dz = ground.z - camPos.z;
-      const mPerUnit = ground.meterInMercatorCoordinateUnits();
-
-      // Walk the camera ray through every candidate prism and keep the frontmost
-      // (smallest t) surface it enters. Scanning across all features matters
-      // because queryRenderedFeatures[0] is not depth-sorted — the building the
-      // user sees at the pixel can live in a later feature.
-      let best: Pick | null = null;
-      let bestT = Infinity;
-      for (const feature of features) {
-        const H = Math.max(Number(feature.properties?.render_height) || 6, 3);
-        const baseM = Math.max(Number(feature.properties?.render_min_height) || 0, 0);
-        // The slice of the ray that runs through this building's height band. The
-        // ray descends (dz < 0), so the roof is reached first.
-        const tTop = (H * mPerUnit - camPos.z) / dz;
-        const tBottom = (baseM * mPerUnit - camPos.z) / dz;
-        if (tBottom <= 0) continue; // the whole band is behind the camera
-        const t0 = Math.max(0, Math.min(tTop, tBottom));
-        const t1 = Math.max(tTop, tBottom);
-        const a: [number, number] = [camPos.x + t0 * dx, camPos.y + t0 * dy];
-        const b: [number, number] = [camPos.x + t1 * dx, camPos.y + t1 * dy];
-
-        const polys =
-          feature.geometry.type === 'Polygon'
-            ? [feature.geometry.coordinates]
-            : feature.geometry.type === 'MultiPolygon'
-              ? feature.geometry.coordinates
-              : [];
-        for (const poly of polys) {
-          const ring = poly[0].map(([lng, lat]) => {
-            const m = maplibregl.MercatorCoordinate.fromLngLat([lng, lat], 0);
-            return [m.x, m.y] as [number, number];
-          });
-          // Where the ray *first* enters this prism, solved exactly rather than
-          // sampled. The old code stepped down the ray in ~1.2 m slices, and at a
-          // steep pitch those slices could straddle a low building completely —
-          // clicking the wall of a two-storey house from a low angle then selected
-          // nothing at all.
-          const s = segmentEntry(ring, a, b);
-          if (s == null) continue;
-          const t = t0 + s * (t1 - t0);
-          if (t >= bestT) continue;
-          bestT = t;
-          // Drop the entry point straight to the ground: it is guaranteed to lie
-          // inside this footprint, which is what the OSM lookup needs.
-          const hit = new maplibregl.MercatorCoordinate(
-            camPos.x + t * dx,
-            camPos.y + t * dy,
-            0,
-          ).toLngLat();
-          best = { polygon: { type: 'Polygon', coordinates: poly }, feature, at: [hit.lng, hit.lat] };
-        }
-      }
-      if (best) return best;
-
-      const ground0 = groundPick();
-      if (ground0) return ground0;
-
-      /**
-       * Silhouette test — the authority when the ray finds nothing.
-       *
-       * A building is drawn as a prism: a roof polygon and one quad per wall. This
-       * projects exactly that and asks whether the pixel is inside it, which is
-       * the same question the GPU answers when it decides what to paint there.
-       *
-       * It matters because MapLibre's own `queryRenderedFeatures` is unreliable
-       * for fill-extrusion at a pitch: it happily returns tile-merged features
-       * whose footprints are half a kilometre away from the click. Trusting it
-       * meant that at a 58° pitch roughly half the clicks on a building wall
-       * selected nothing at all — you could not click a building from an angle.
-       *
-       * A vertex at height h projects to the same pixel as the point where the
-       * camera ray through it meets the ground, so the whole prism can be
-       * projected with the public `map.project` and no matrix maths.
-       */
-      const shadow = (lng: number, lat: number, height: number): [number, number] => {
-        if (height <= 0) return [lng, lat];
-        const m = maplibregl.MercatorCoordinate.fromLngLat([lng, lat], height);
-        const k = camPos.z / (camPos.z - m.z); // where camera→point crosses z = 0
-        const g = new maplibregl.MercatorCoordinate(
-          camPos.x + k * (m.x - camPos.x),
-          camPos.y + k * (m.y - camPos.y),
-          0,
-        ).toLngLat();
-        return [g.lng, g.lat];
-      };
-      const inScreenRing = (ring: [number, number][]): boolean => {
-        let inside = false;
-        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-          const [xi, yi] = ring[i];
-          const [xj, yj] = ring[j];
-          if (yi > pt.y !== yj > pt.y && pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi) + xi) inside = !inside;
-        }
-        return inside;
-      };
-
-      let hitPick: Pick | null = null;
-      let hitDepth = Infinity;
-      for (const feature of features) {
-        const H = Math.max(Number(feature.properties?.render_height) || 6, 3);
-        const baseM = Math.max(Number(feature.properties?.render_min_height) || 0, 0);
-        const polys =
-          feature.geometry.type === 'Polygon'
-            ? [feature.geometry.coordinates]
-            : feature.geometry.type === 'MultiPolygon'
-              ? feature.geometry.coordinates
-              : [];
-        for (const poly of polys) {
-          const ring = poly[0] as [number, number][];
-          const roof: [number, number][] = [];
-          const floor: [number, number][] = [];
-          for (const [lng, lat] of ring) {
-            const r = map.project(shadow(lng, lat, H));
-            const f = map.project(shadow(lng, lat, baseM));
-            roof.push([r.x, r.y]);
-            floor.push([f.x, f.y]);
-          }
-          let hit = inScreenRing(roof);
-          for (let i = 0; i < ring.length - 1 && !hit; i++) {
-            hit = inScreenRing([floor[i], floor[i + 1], roof[i + 1], roof[i]]);
-          }
-          if (!hit) continue;
-          // Frontmost prism wins.
-          const c = polygonCentroid({ type: 'Polygon', coordinates: poly });
-          const cm = maplibregl.MercatorCoordinate.fromLngLat(c, 0);
-          const depth = Math.hypot(cm.x - camPos.x, cm.y - camPos.y);
-          if (depth < hitDepth) {
-            hitDepth = depth;
-            hitPick = { polygon: { type: 'Polygon', coordinates: poly }, feature, at: c };
-          }
-        }
-      }
-      // Still nothing: there is genuinely no building under this pixel, and saying
-      // so is the point — the old "nearest footprint within 55 px" fallback is what
-      // made a click on a road pop up a building that isn't there.
-      return hitPick;
-    };
-
     /**
-     * The highlight: the building's own OSM footprints, one feature per part.
+     * The highlight shell for the current selection.
      *
-     * Geometry comes from OSM, never from the tiles. An earlier version clipped
-     * the tile geometry to the OSM outline, reasoning that the tiles are what you
-     * actually see. In practice the tiles are a *simplified, stair-stepped*
-     * rendering of the same buildings, so the intersection of the two came out as
-     * combs, half-buildings and centimetre-wide splinters — a hotel would light
-     * up as a row of teeth. The OSM polygon is the real outline of the real
-     * building; that is what a selection should show.
-     *
-     * Heights, on the other hand, come from whatever actually knows one: the
-     * part's own OSM tag, else the height the tiles draw *at that part*. Never the
-     * height of the part the click landed on — copying that onto its neighbours is
-     * what once inflated a hotel's single-storey annexes into 72 m towers. A part
-     * no source can vouch for is left out rather than invented.
+     * `buildShell` is pure — it reads the building tiles it is handed — so the
+     * tiles are queried here, from whatever is loaded at this moment. That is
+     * also why the selection is rebuilt on `idle` and at new zooms below: the
+     * tiles it depends on change, and the shell has to follow them.
      */
+    const shell = (shapes: BuildingShape[], picked: { h: number; base: number } | null, at: [number, number]) =>
+      buildShell(
+        map.querySourceFeatures(BUILDING_SOURCE, { sourceLayer: BUILDING_SOURCE_LAYER }),
+        shapes,
+        picked,
+        at,
+      );
+
     const shellCache = new Map<string, GeoJSON.FeatureCollection>();
     const cachedShell = (
       key: string | undefined,
@@ -486,143 +148,6 @@ export function MapView() {
         shellCache.set(cacheKey, built);
       }
       return built;
-    };
-
-    /**
-     * How much of a tile polygon lies inside the selected building, judged from
-     * points *inside* the polygon.
-     *
-     * Judging it from the polygon's vertices — the obvious thing — does not work:
-     * where the tile matches the building exactly, every vertex sits on the shared
-     * boundary, where a point-in-polygon test is a coin flip. The share came out
-     * around one half for a perfect match, so tiles were adopted or rejected
-     * essentially at random.
-     */
-    const insideShare = (ring: [number, number][], shapes: BuildingShape[]): number => {
-      const probes = insidePoints(ring, 12);
-      if (probes.length === 0) return 0;
-      let inside = 0;
-      for (const [x, y] of probes) {
-        if (shapes.some((s) => pointInRing(s.poly, x, y))) inside++;
-      }
-      return inside / probes.length;
-    };
-
-    /**
-     * Points spread across the inside of a ring.
-     *
-     * One sample is not enough: a concave building's centroid can sit in its own
-     * courtyard, and the tiles often draw only part of a footprint — probing a
-     * single spot that happens to land on the undrawn part made the highlight fall
-     * back to the OSM height (84 m) for a building the map draws at 88 m, leaving
-     * the shell sunk into its own roof.
-     */
-    const insidePoints = (ring: [number, number][], limit = 8): [number, number][] => {
-      let cx = 0;
-      let cy = 0;
-      for (const [x, y] of ring) {
-        cx += x / ring.length;
-        cy += y / ring.length;
-      }
-      const out: [number, number][] = [];
-      if (pointInRing(ring, cx, cy)) out.push([cx, cy]);
-      const step = Math.max(1, Math.floor(ring.length / limit));
-      for (let i = 0; i < ring.length && out.length < limit; i += step) {
-        const [vx, vy] = ring[i];
-        for (const t of [0.5, 0.25, 0.75]) {
-          const px = cx + (vx - cx) * t;
-          const py = cy + (vy - cy) * t;
-          if (pointInRing(ring, px, py)) {
-            out.push([px, py]);
-            break;
-          }
-        }
-      }
-      return out;
-    };
-
-    const shell = (shapes: BuildingShape[], picked: { h: number; base: number } | null, at: [number, number]) => {
-      const tiles = map.querySourceFeatures(BUILDING_SOURCE, { sourceLayer: BUILDING_SOURCE_LAYER });
-
-      /** The volume the tiles draw at a point, if any. */
-      const tileVolumeAt = (lng: number, lat: number): { h: number; base: number } | null => {
-        for (const f of tiles) {
-          if (!subPolygonAt(f.geometry, lng, lat)) continue;
-          const h = Number(f.properties?.render_height);
-          if (!Number.isFinite(h) || h <= 0) continue;
-          const base = Number(f.properties?.render_min_height);
-          return { h, base: Number.isFinite(base) ? base : 0 };
-        }
-        return null;
-      };
-
-      const features: GeoJSON.Feature[] = [];
-      // Take the tile's polygons *whole* — never a cut-out of one. A tile polygon
-      // that lies inside the building is exactly the volume the map is drawing
-      // there, complete with its own height, which is how a complex whose OSM
-      // outline is a single ring still lights up section by section.
-      const covered: [number, number][][] = [];
-      for (const f of tiles) {
-        const h = Number(f.properties?.render_height);
-        if (!Number.isFinite(h) || h <= 0) continue;
-        const baseRaw = Number(f.properties?.render_min_height);
-        const base = Number.isFinite(baseRaw) ? baseRaw : 0;
-        const polys =
-          f.geometry.type === 'Polygon'
-            ? [f.geometry.coordinates]
-            : f.geometry.type === 'MultiPolygon'
-              ? f.geometry.coordinates
-              : [];
-        for (const poly of polys) {
-          const ring = (poly[0] ?? []).map(([x, y]) => [x, y] as [number, number]);
-          if (ring.length < 4) continue;
-          // Mostly-inside, not merely touching: a tile that fuses this building
-          // with its neighbours (a terrace of townhouses comes as one polygon)
-          // is rejected here, and the OSM outline below takes over.
-          if (insideShare(ring, shapes) < TILE_INSIDE_SHARE) continue;
-          if (ringArea(ring) < MIN_PIECE_M2) continue;
-          covered.push(ring);
-          features.push({
-            type: 'Feature',
-            geometry: inflate({ type: 'Polygon', coordinates: [ring] }, offsetFor(ring)),
-            properties: { render_height: h, render_min_height: base },
-          });
-        }
-      }
-
-      // Anything the tiles did not cover — a building they merged with its
-      // neighbours, or one they simply do not draw — falls back to its own OSM
-      // outline, at a height something can vouch for.
-      for (const s of shapes) {
-        if (s.poly.length < 4 || ringArea(s.poly) < MIN_PIECE_M2) continue;
-        const probes = insidePoints(s.poly);
-        if (probes.length === 0) continue;
-        // Already drawn by an adopted tile polygon.
-        if (probes.every((pr) => covered.some((r) => pointInRing(r, pr[0], pr[1])))) continue;
-        // The tallest volume the tiles draw anywhere inside this footprint: the
-        // shell has to reach the roof of the building you can see, and a footprint
-        // is often only partly covered by tile geometry.
-        let tile: { h: number; base: number } | null = null;
-        for (const pr of probes) {
-          const v = tileVolumeAt(pr[0], pr[1]);
-          if (v && (!tile || v.h > tile.h)) tile = v;
-        }
-        const clicked = pointInRing(s.poly, at[0], at[1]);
-        // The *tile* height wins over the OSM tag: the highlight has to sit on the
-        // building you can see, and the tiles are what draws it. Where OSM says a
-        // tower is 71.5 m and the tiles draw 60 m, taking OSM's word would leave
-        // an 11-metre shell sticking out of the roof. The card still reports the
-        // real OSM height — that is information, this is geometry.
-        const height = tile?.h ?? s.heightM ?? (clicked ? picked?.h : undefined);
-        if (height == null) continue; // nothing vouches for a volume here
-        const base = tile?.base ?? s.baseM ?? (clicked ? picked?.base : 0) ?? 0;
-        features.push({
-          type: 'Feature',
-          geometry: inflate({ type: 'Polygon', coordinates: [s.poly] }, offsetFor(s.poly)),
-          properties: { render_height: height, render_min_height: base },
-        });
-      }
-      return { type: 'FeatureCollection', features } as GeoJSON.FeatureCollection;
     };
 
     /**
@@ -801,7 +326,7 @@ export function MapView() {
         return;
       }
       const bf = map.queryRenderedFeatures(pt, { layers: [BUILDING_LAYER_ID] });
-      const pick = bf.length > 0 ? pickBuildingFootprint(bf, pt) : null;
+      const pick = bf.length > 0 ? pickBuildingFootprint(map, bf, pt) : null;
       if (!pick) {
         clearHover();
         const overRoad = map.queryRenderedFeatures(pt, { layers: ROAD_LAYERS }).length > 0;
@@ -855,7 +380,7 @@ export function MapView() {
       // it does not, whatever is under the cursor is not a building — so a road
       // there is the honest answer, and nothing there means nothing.
       const bf = map.queryRenderedFeatures(e.point, { layers: [BUILDING_LAYER_ID] });
-      const pick = bf.length > 0 ? pickBuildingFootprint(bf, e.point) : null;
+      const pick = bf.length > 0 ? pickBuildingFootprint(map, bf, e.point) : null;
       if (pick) return selectBuilding(pick, e.point);
       const rf = map.queryRenderedFeatures(e.point, { layers: ROAD_LAYERS });
       if (rf.length > 0) return selectRoad(rf[0], e.lngLat);
@@ -1042,56 +567,7 @@ export function MapView() {
         .catch(() => useStore.getState().setOfflineStatus('error'));
     };
 
-    // WASD move · Q/E rotate · R/F tilt — game-style, smooth while held. Keyed on
-    // ev.code (physical key), not ev.key, so it works under any keyboard layout
-    // (a Cyrillic ЙЦУКЕН layout would otherwise make W/A/S/D report ц/ф/ы/в).
-    const NAV_CODES = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE', 'KeyR', 'KeyF'];
-    const pressed = new Set<string>();
-    // The nav loop only runs while a key is actually held. Keeping a permanent
-    // rAF alive would wake the main thread ~60×/s for the whole session and stop
-    // an idle tab from ever throttling down.
-    let navRaf = 0;
-    const navStep = () => {
-      if (pressed.size === 0) {
-        navRaf = 0;
-        return;
-      }
-      let dx = 0;
-      let dy = 0;
-      if (pressed.has('KeyW')) dy -= 12;
-      if (pressed.has('KeyS')) dy += 12;
-      if (pressed.has('KeyA')) dx -= 12;
-      if (pressed.has('KeyD')) dx += 12;
-      if (dx || dy) map.panBy([dx, dy], { duration: 0 });
-      if (pressed.has('KeyQ')) map.setBearing(map.getBearing() - 2);
-      if (pressed.has('KeyE')) map.setBearing(map.getBearing() + 2);
-      if (pressed.has('KeyR')) map.setPitch(Math.min(78, map.getPitch() + 1.5));
-      if (pressed.has('KeyF')) map.setPitch(Math.max(0, map.getPitch() - 1.5));
-      navRaf = requestAnimationFrame(navStep);
-    };
-    const startNav = () => {
-      if (!navRaf) navRaf = requestAnimationFrame(navStep);
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      const el = ev.target as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')) return;
-      if (ev.key === 'Escape') {
-        useStore.getState().clearSelected();
-        return;
-      }
-      if (NAV_CODES.includes(ev.code)) {
-        pressed.add(ev.code);
-        startNav();
-        ev.preventDefault();
-      }
-    };
-    const onKeyUp = (ev: KeyboardEvent) => pressed.delete(ev.code);
-    // Losing focus (alt-tab) means the matching keyup never arrives — clear held
-    // keys so the camera doesn't keep drifting after the user comes back.
-    const onBlur = () => pressed.clear();
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
+    const removeKeyboardNav = installKeyboardNav(map);
 
     const resizeObserver = new ResizeObserver(() => map.resize());
     resizeObserver.observe(containerRef.current);
@@ -1100,11 +576,8 @@ export function MapView() {
       unsub();
       for (const t of kickTimers) clearTimeout(t);
       enrichAbort.current?.abort();
-      if (navRaf) cancelAnimationFrame(navRaf);
+      removeKeyboardNav();
       cancelAnimationFrame(hoverRaf);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
       resizeObserver.disconnect();
       setActiveMap(null);
       map.remove();
