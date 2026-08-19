@@ -8,6 +8,12 @@
  *   search.json                    every named object, for the search box
  *   metadata.json                  bounds, zooms, versions, counts
  *
+ * …and the *road network* into `.osm-cache/<city>/topology.json`, which is not
+ * shipped to the browser: it is the input `scripts/build-graph.mjs` turns into a
+ * routing graph. It holds what the map itself never needs — the id of every node
+ * a way runs through, the junction controls (signals, stops, crossings), the turn
+ * restrictions and the public-transport routes.
+ *
  * The OSM data is *chunked* on purpose. The city covers ~9x the area the old
  * single `osm.json` did, which as one file would be far too big to fetch and
  * parse in a browser — so the map loads only the cells it needs, when a click or
@@ -166,12 +172,36 @@ const B_TAGS = [
   'amenity', 'shop', 'office', 'tourism', 'leisure', 'historic', 'healthcare', 'government',
   'religion', 'denomination', 'cuisine', 'description', 'access',
 ];
+// The per-direction variants (`lanes:forward`, `maxspeed:backward`, …) are not
+// for the road card — they are for the graph: a street with three lanes out of
+// town and one into it is two different edges, and only these tags say so.
 const R_TAGS = [
   ...NAME_TAGS, ...CONTACT_TAGS,
-  'highway', 'ref', 'surface', 'smoothness', 'oneway', 'lanes', 'turn:lanes', 'maxspeed',
+  'highway', 'railway', 'usage', 'ref', 'surface', 'smoothness', 'oneway', 'oneway:bicycle',
+  'lanes', 'lanes:forward', 'lanes:backward',
+  'turn:lanes', 'turn:lanes:forward', 'turn:lanes:backward',
+  'maxspeed', 'maxspeed:forward', 'maxspeed:backward',
   'maxweight', 'maxheight', 'width', 'bridge', 'tunnel', 'layer', 'lit', 'sidewalk',
-  'cycleway', 'cycleway:both', 'bicycle', 'foot', 'service', 'living_street', 'incline',
-  'access', 'hgv', 'toll', 'junction',
+  'cycleway', 'cycleway:both', 'bicycle', 'foot', 'motor_vehicle', 'motorcar', 'psv', 'service',
+  'living_street', 'incline', 'access', 'hgv', 'toll', 'junction', 'area',
+];
+// Point infrastructure on the network: what makes a junction behave like a
+// junction, and the stops a transport route is a sequence of.
+const C_TAGS = [
+  ...NAME_TAGS,
+  'highway', 'railway', 'public_transport', 'traffic_calming', 'barrier', 'entrance',
+  'crossing', 'crossing:markings', 'traffic_signals', 'traffic_signals:direction', 'direction',
+  'access', 'bicycle', 'foot', 'motor_vehicle', 'bus', 'tram', 'subway', 'train',
+  'network', 'operator', 'ref', 'level',
+];
+const TURN_TAGS = [
+  'type', 'restriction', 'restriction:conditional', 'restriction:hgv', 'restriction:psv',
+  'except', 'implicit', 'direction',
+];
+const ROUTE_TAGS = [
+  ...NAME_TAGS,
+  'type', 'route', 'ref', 'operator', 'network', 'colour', 'from', 'to', 'via',
+  'interval', 'duration', 'public_transport:version',
 ];
 const P_TAGS = [
   ...NAME_TAGS, ...CONTACT_TAGS,
@@ -192,9 +222,9 @@ const ENDPOINTS = [
 ];
 
 /**
- * Two query sets per box.
+ * Query sets, each fetched per box and cached under its own name.
  *
- * `main` is the bulk: building outlines, roads, POI nodes.
+ * `main` is the bulk: building outlines and POI nodes.
  *
  * `extra` picks up the structures OSM does *not* tag `building`: a tower is
  * usually `man_made=tower` with `building:part` slabs, and querying only
@@ -209,7 +239,6 @@ const QUERY_SETS = {
     return (
       `[out:json][timeout:600];(` +
       `way["building"](${bb});` +
-      `way["highway"](${bb});` +
       `node["amenity"](${bb});node["shop"](${bb});node["tourism"](${bb});` +
       `node["office"](${bb});node["leisure"](${bb});node["healthcare"](${bb});` +
       `node["public_transport"="station"](${bb});` +
@@ -235,9 +264,85 @@ const QUERY_SETS = {
     const bb = `${s},${w},${n},${e}`;
     return `[out:json][timeout:600];relation["building"](${bb});out body geom;`;
   },
+  /**
+   * Roads and rails — with the id of every node they run through.
+   *
+   * `out body geom` and not `out tags geom` (which the sets above use): the
+   * `tags` form returns coordinates but no node refs, and without those there is
+   * no *network*. Two streets meet only if they share a node id; a turn
+   * restriction names the node you turn at. Coordinates alone can be matched by
+   * equality, but nothing in OSM promises two ways ending at one junction round
+   * to the same six decimals, and no restriction can be resolved at all.
+   *
+   * Rails ride along: they never reach the browser bundle (a click on the map
+   * must not select a tram line) but the graph wants the metro and the tramway.
+   */
+  roads: ([w, s, e, n]) => {
+    const bb = `${s},${w},${n},${e}`;
+    return `[out:json][timeout:600];(way["highway"](${bb});way["railway"](${bb}););out body geom;`;
+  },
+  /**
+   * The points that govern how traffic moves through the network: signals, stops,
+   * give-ways, crossings, mini-roundabouts, speed bumps, gates — plus the
+   * transport stops the `route` set refers to. They attach to graph nodes by id,
+   * which is the other half of what `out body geom` above is for.
+   */
+  ctrl: ([w, s, e, n]) => {
+    const bb = `${s},${w},${n},${e}`;
+    return (
+      `[out:json][timeout:600];(` +
+      `node["highway"~"^(traffic_signals|stop|give_way|crossing|mini_roundabout|turning_circle|speed_camera|bus_stop)$"](${bb});` +
+      `node["traffic_calming"](${bb});` +
+      `node["barrier"](${bb});` +
+      `node["entrance"](${bb});` +
+      `node["public_transport"](${bb});` +
+      `node["railway"~"^(station|halt|tram_stop|subway_entrance|level_crossing|crossing|buffer_stop)$"](${bb});` +
+      `);out body;`
+    );
+  },
+  /**
+   * Turn restrictions: `no_left_turn`, `only_straight_on` and friends. A router
+   * without them sends cars through turns that do not exist — the single most
+   * visible way a simulation stops looking like the city it is standing in.
+   * `out body` is enough: members are resolved against the ways we already have,
+   * so no geometry is repeated here.
+   */
+  turn: ([w, s, e, n]) => {
+    const bb = `${s},${w},${n},${e}`;
+    return `[out:json][timeout:600];relation["type"="restriction"](${bb});out body;`;
+  },
+  /** Public-transport lines, as ordered sequences of stops and ways. */
+  route: ([w, s, e, n]) => {
+    const bb = `${s},${w},${n},${e}`;
+    return (
+      `[out:json][timeout:600];` +
+      `relation["type"="route"]["route"~"^(bus|trolleybus|tram|subway|light_rail|train|share_taxi|minibus)$"](${bb});` +
+      `out body;`
+    );
+  },
 };
 
-/** Fetch one query box, with retries and a disk cache so a rerun resumes. */
+/**
+ * Fetch one query box, with retries and a disk cache so a rerun resumes.
+ *
+ * Two failures here do not look like failures, and both are cached as truth if
+ * taken at face value:
+ *
+ *  - An overloaded Overpass answers **200 with a `remark`** ("runtime error:
+ *    query timed out") and no elements. HTTP says fine; the data is missing.
+ *  - A mirror under pressure answers 200 with an empty element list.
+ *
+ * Neither is written to the cache: an empty box is retried on the other mirrors
+ * first, and only accepted (loudly) if every one of them says the same. The
+ * starting mirror rotates with the box number, so a run does not walk down the
+ * list hammering the same host into rate-limiting it.
+ *
+ * Emptiness is only *suspicious* for the sets that cannot be empty over a city —
+ * every box has houses and streets in it. `building:part`, building relations,
+ * turn restrictions and bus routes are genuinely absent from whole districts, and
+ * retrying those five times only makes the run slower.
+ */
+const RETRY_IF_EMPTY = new Set(['main', 'roads']);
 async function fetchBox(box, i, total, set = 'main') {
   const suffix = set === 'main' ? '' : `.${set}`;
   const cachePath = join(CACHE, `${box.map((v) => v.toFixed(3)).join('_')}${suffix}.json`);
@@ -247,7 +352,7 @@ async function fetchBox(box, i, total, set = 'main') {
   }
   const body = 'data=' + encodeURIComponent(QUERY_SETS[set](box));
   for (let attempt = 0; attempt < 6; attempt++) {
-    const ep = ENDPOINTS[attempt % ENDPOINTS.length];
+    const ep = ENDPOINTS[(attempt + i) % ENDPOINTS.length];
     try {
       const buf = await fetchBuf(ep, {
         method: 'POST',
@@ -256,10 +361,18 @@ async function fetchBox(box, i, total, set = 'main') {
         timeout: 600000,
       });
       const json = JSON.parse(buf.toString());
+      if (json.remark) throw new Error(`remark: ${json.remark}`);
+      if (!Array.isArray(json.elements)) throw new Error('no elements array');
+      if (json.elements.length === 0 && attempt < 5 && RETRY_IF_EMPTY.has(set)) throw new Error('empty result');
       await save(cachePath, Buffer.from(JSON.stringify(json)));
       process.stdout.write(
-        `  [${i + 1}/${total}] ${set}: ${json.elements?.length ?? 0} elements (${(buf.length / 1e6).toFixed(1)} MB)\n`,
+        `  [${i + 1}/${total}] ${set}: ${json.elements.length} elements (${(buf.length / 1e6).toFixed(1)} MB)` +
+          `${json.elements.length === 0 && RETRY_IF_EMPTY.has(set) ? '  ← EMPTY, every mirror agreed' : ''}\n`,
       );
+      // Overpass is a handful of volunteer-run servers. A breath between boxes
+      // costs a couple of minutes over a whole city and keeps the run off their
+      // rate limiter — which is what produced the empty answers this guards.
+      await sleep(1500);
       return json;
     } catch (err) {
       const msg = String(err.message).slice(0, 40);
@@ -304,7 +417,6 @@ function cellsOf(coords) {
 
 const cells = new Map(); // key → { buildings, roads, pois }
 const searchIndex = [];
-const seenIds = new Set();
 const round = (v) => Math.round(v * 1e6) / 1e6;
 const cellFor = (key) => {
   let c = cells.get(key);
@@ -318,10 +430,32 @@ const nameOf = (t) => t['name:ru'] || t.name || t['name:en'] || t['name:uz'];
 const kindOf = (t) =>
   t.amenity ?? t.shop ?? t.tourism ?? t.office ?? t.leisure ?? t.healthcare ?? t.man_made ?? t.highway ?? t.building;
 
-let nb = 0, nr = 0, np = 0;
+let nb = 0, nr = 0, np = 0, nRail = 0;
+// A multipolygon with several outer rings becomes several footprints, so the
+// number of *structures* is not the number of polygons written.
+const buildingIds = new Set();
 // Roads are one object per OSM way, but a street is many ways — collapse them by
 // name so the search box offers "Navoiy ko'chasi" once, not eleven times.
 const streets = new Map();
+
+// ---- the road network, for `scripts/build-graph.mjs` ----
+// None of this is shipped to the browser: the map needs shapes, a graph needs
+// topology. Ways keep their node ids, nodes keep their coordinates once (a node
+// shared by four ways is stored a single time), and the relations stay in the
+// id-space the graph resolves them in.
+const topoWays = []; // { id, nodes: [nodeId…], tags }
+const nodeXY = new Map(); // nodeId → [lng, lat]
+const control = []; // { id, lng, lat, tags } — signals, stops, crossings, gates
+const restrictions = []; // { id, tags, members } — type=restriction
+const routes = []; // { id, tags, members } — type=route (bus, tram, subway…)
+
+// Deduping is per domain rather than global: one node legitimately arrives twice
+// — as a POI in `main` and as a stop in `ctrl` — and the two copies are wanted in
+// different places. A single set would drop whichever came second.
+const seenPlace = new Set();
+const seenWay = new Set();
+const seenCtrl = new Set();
+const seenRel = new Set();
 
 const TOWER_TAGS = ['tower', 'mast', 'water_tower', 'chimney', 'storage_tank', 'silo'];
 /** Anything that stands up and can be clicked: a building outline, one of its
@@ -329,7 +463,7 @@ const TOWER_TAGS = ['tower', 'mast', 'water_tower', 'chimney', 'storage_tank', '
 const isStructure = (t) => !!t.building || !!t['building:part'] || TOWER_TAGS.includes(t.man_made);
 
 const jobs = [];
-for (const set of ['main', 'extra', 'rel']) {
+for (const set of ['main', 'extra', 'rel', 'roads', 'ctrl', 'turn', 'route']) {
   for (let i = 0; i < boxes.length; i++) jobs.push({ box: boxes[i], i, set });
 }
 
@@ -337,6 +471,7 @@ for (const set of ['main', 'extra', 'rel']) {
 function addBuilding(id, coords, t) {
   const b = { id, poly: coords, tags: pick(t, B_TAGS) };
   for (const key of cellsOf(coords)) cellFor(key).buildings.push(b);
+  buildingIds.add(id);
   nb++;
   const name = nameOf(t);
   const addr = [t['addr:street'] ?? t['addr:place'], t['addr:housenumber']].filter(Boolean).join(' ');
@@ -351,52 +486,126 @@ function addBuilding(id, coords, t) {
   });
 }
 
+/** Buildings and POIs — the `main`, `extra` and `rel` sets. */
+function ingestPlace(el) {
+  const key = el.type + el.id;
+  if (seenPlace.has(key)) return; // boxes overlap on their edges
+  seenPlace.add(key);
+  const t = el.tags ?? {};
+
+  if (el.type === 'relation') {
+    // Each outer ring of the multipolygon becomes a footprint. Negative ids keep
+    // relations from colliding with ways that happen to share a number.
+    for (const m of el.members ?? []) {
+      if (m.role !== 'outer' || !m.geometry) continue;
+      const coords = m.geometry.filter(Boolean).map((p) => [round(p.lon), round(p.lat)]);
+      if (coords.length < 3) continue;
+      addBuilding(-el.id, coords, t);
+    }
+    return;
+  }
+  if (el.type === 'node') {
+    const poi = { id: el.id, lng: round(el.lon), lat: round(el.lat), tags: pick(t, P_TAGS) };
+    cellFor(cellKey(poi.lng, poi.lat)).pois.push(poi);
+    np++;
+    const name = nameOf(t);
+    if (name) searchIndex.push({ n: name, v: nameVariants(t), k: kindOf(t) ?? 'poi', x: poi.lng, y: poi.lat });
+    return;
+  }
+  // Roads used to live in `main`. They come from the `roads` set now, with their
+  // node ids — but a cache filled before that change still holds the old copies
+  // here, and taking them would fill the bundle with roads no graph can use.
+  if (el.type !== 'way' || !el.geometry || !isStructure(t)) return;
+  const coords = el.geometry.filter((p) => p).map((p) => [round(p.lon), round(p.lat)]);
+  if (coords.length < 3) return;
+  addBuilding(el.id, coords, t);
+}
+
+/**
+ * Roads and rails — the `roads` set.
+ *
+ * `geometry` and `nodes` are parallel arrays, and a way can arrive with holes in
+ * `geometry` (Overpass returns null for a point it has no coordinate for). The
+ * two are filtered together: dropping a coordinate without dropping its id would
+ * silently shift every node id along the way by one, and the graph would be
+ * stitched together at the wrong junctions.
+ */
+function ingestWay(el) {
+  if (el.type !== 'way' || !el.geometry) return;
+  const key = 'w' + el.id;
+  if (seenWay.has(key)) return;
+  seenWay.add(key);
+  const t = el.tags ?? {};
+
+  const geom = el.geometry;
+  const ids = el.nodes ?? [];
+  const aligned = ids.length === geom.length;
+  const coords = [];
+  const nodes = [];
+  for (let i = 0; i < geom.length; i++) {
+    const p = geom[i];
+    if (!p || !Number.isFinite(p.lon) || !Number.isFinite(p.lat)) continue;
+    const xy = [round(p.lon), round(p.lat)];
+    coords.push(xy);
+    if (aligned) {
+      nodes.push(ids[i]);
+      nodeXY.set(ids[i], xy);
+    }
+  }
+  if (coords.length < 2) return;
+
+  if (t.highway) {
+    const r = { id: el.id, line: coords, tags: pick(t, R_TAGS) };
+    for (const cKey of cellsOf(coords)) cellFor(cKey).roads.push(r);
+    nr++;
+    const name = nameOf(t);
+    if (name) {
+      const prev = streets.get(name);
+      const len = coords.length;
+      if (!prev || prev.len < len) {
+        streets.set(name, { len, v: nameVariants(t), k: t.highway, c: coords[Math.floor(len / 2)] });
+      }
+    }
+  } else if (t.railway) {
+    // Rails stay out of the cells on purpose: a click on the map must not select
+    // a tram line. The graph gets them from the topology below.
+    nRail++;
+  }
+  if (nodes.length >= 2) topoWays.push({ id: el.id, nodes, tags: pick(t, R_TAGS) });
+}
+
+/** Junction controls and transport stops — the `ctrl` set. */
+function ingestControl(el) {
+  if (el.type !== 'node' || !Number.isFinite(el.lon)) return;
+  const key = 'n' + el.id;
+  if (seenCtrl.has(key)) return;
+  seenCtrl.add(key);
+  control.push({ id: el.id, lng: round(el.lon), lat: round(el.lat), tags: pick(el.tags ?? {}, C_TAGS) });
+}
+
+/** Turn restrictions and transport routes — the `turn` and `route` sets. Members
+ * are kept as bare (type, ref, role) triples: the graph resolves them against
+ * ways it already has, so nothing is duplicated here. */
+function ingestRelation(el, into, keys) {
+  if (el.type !== 'relation') return;
+  const key = 'r' + el.id;
+  if (seenRel.has(key)) return;
+  seenRel.add(key);
+  into.push({
+    id: el.id,
+    tags: pick(el.tags ?? {}, keys),
+    members: (el.members ?? []).map((m) => ({ type: m.type, ref: m.ref, role: m.role })),
+  });
+}
+
 for (const job of jobs) {
   const json = await fetchBox(job.box, job.i, boxes.length, job.set);
   for (const el of json.elements ?? []) {
-    if (seenIds.has(el.type + el.id)) continue; // boxes overlap on their edges
-    seenIds.add(el.type + el.id);
-    const t = el.tags ?? {};
-
-    if (el.type === 'relation') {
-      // Each outer ring of the multipolygon becomes a footprint. Negative ids keep
-      // relations from colliding with ways that happen to share a number.
-      for (const m of el.members ?? []) {
-        if (m.role !== 'outer' || !m.geometry) continue;
-        const coords = m.geometry.filter(Boolean).map((p) => [round(p.lon), round(p.lat)]);
-        if (coords.length < 3) continue;
-        addBuilding(-el.id, coords, t);
-      }
-      continue;
-    }
-    if (el.type === 'node') {
-      const poi = { id: el.id, lng: round(el.lon), lat: round(el.lat), tags: pick(t, P_TAGS) };
-      cellFor(cellKey(poi.lng, poi.lat)).pois.push(poi);
-      np++;
-      const name = nameOf(t);
-      if (name) searchIndex.push({ n: name, v: nameVariants(t), k: kindOf(t) ?? 'poi', x: poi.lng, y: poi.lat });
-      continue;
-    }
-    if (el.type !== 'way' || !el.geometry) continue;
-    const coords = el.geometry.filter((p) => p).map((p) => [round(p.lon), round(p.lat)]);
-    if (coords.length < 2) continue;
-
-    if (isStructure(t)) {
-      if (coords.length < 3) continue;
-      addBuilding(el.id, coords, t);
-    } else if (t.highway) {
-      const r = { id: el.id, line: coords, tags: pick(t, R_TAGS) };
-      for (const key of cellsOf(coords)) cellFor(key).roads.push(r);
-      nr++;
-      const name = nameOf(t);
-      if (name) {
-        const prev = streets.get(name);
-        const len = coords.length;
-        if (!prev || prev.len < len) {
-          streets.set(name, { len, v: nameVariants(t), k: t.highway, c: coords[Math.floor(len / 2)] });
-        }
-      }
-    }
+    if (job.set === 'roads') ingestWay(el);
+    else if (job.set === 'ctrl') ingestControl(el);
+    else if (job.set === 'turn') ingestRelation(el, restrictions, TURN_TAGS);
+    else if (job.set === 'route') ingestRelation(el, routes, ROUTE_TAGS);
+    else ingestPlace(el);
   }
 }
 for (const [name, s] of streets) {
@@ -440,17 +649,57 @@ await save(
         minzoom: MIN_Z,
         maxzoom: MAX_Z,
         cell: CELL,
-        buildings: nb,
+        // Structures, not polygons: a multipolygon with two outer rings is one
+        // building and used to be counted twice here.
+        buildings: buildingIds.size,
         roads: nr,
         pois: np,
         searchEntries: searchIndex.length,
+        network: {
+          ways: topoWays.length,
+          rails: nRail,
+          control: control.length,
+          restrictions: restrictions.length,
+          routes: routes.length,
+        },
       },
       null,
       2,
     ),
   ),
 );
+
+// --- 4. Write the network topology (input for `npm run build-graph`) ---
+// Node coordinates go out as two flat arrays rather than an object with 400k
+// keys: it parses several times faster and is a third of the size.
+const nodeIds = [...nodeXY.keys()];
+const nodeCoords = [];
+for (const id of nodeIds) {
+  const xy = nodeXY.get(id);
+  nodeCoords.push(xy[0], xy[1]);
+}
+await save(
+  join(CACHE, 'topology.json'),
+  Buffer.from(
+    JSON.stringify({
+      city: CITY_ID,
+      bounds: OSM_BBOX,
+      nodeIds,
+      nodeCoords,
+      ways: topoWays,
+      control,
+      restrictions,
+      routes,
+    }),
+  ),
+);
+
 console.log(
-  `\nDone. ${nb} buildings, ${nr} roads, ${np} POIs in ${cells.size} cells; ` +
-    `${searchIndex.length} search entries. Bundle: public/${CITY_ID}/`,
+  `\nDone. ${buildingIds.size} buildings (${nb} footprints), ${nr} roads, ${np} POIs ` +
+    `in ${cells.size} cells; ${searchIndex.length} search entries. Bundle: public/${CITY_ID}/`,
+);
+console.log(
+  `Network: ${topoWays.length} ways (${nRail} rail), ${nodeXY.size} nodes, ${control.length} controls, ` +
+    `${restrictions.length} turn restrictions, ${routes.length} transport routes ` +
+    `→ .osm-cache/${CITY_ID}/topology.json (run: npm run build-graph)`,
 );

@@ -27,6 +27,13 @@ console.log('data area  :', meta.osmBounds.join(', '));
 const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
 console.log(`data covers ${((100 * area(meta.osmBounds)) / area(meta.tileBounds)).toFixed(0)}% of the mapped area`);
 console.log(`cells: ${index.cells.length} of ${meta.cell}°  ·  search entries: ${search.length}`);
+if (meta.network) {
+  const n = meta.network;
+  console.log(
+    `network: ${n.ways} ways (${n.rails} rail), ${n.control} controls, ${n.restrictions} turn restrictions, ` +
+      `${n.routes} transport routes  →  npm run build-graph, npm run audit-graph`,
+  );
+}
 
 const [W, S, E, N] = meta.osmBounds;
 const M = 0.02; // tolerance for the bounds check
