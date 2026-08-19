@@ -73,6 +73,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    // The build scripts are tested too: the road graph is built there, and its
+    // geometry is exactly the kind of code that is wrong in ways only a test
+    // notices.
+    include: ['src/**/*.test.ts', 'scripts/**/*.test.mjs'],
   },
 });

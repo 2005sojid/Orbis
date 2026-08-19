@@ -16,7 +16,9 @@
     "shot": "node scripts/shot.mjs",
     "download-offline": "node scripts/download-offline.mjs",
     "download-osm": "node scripts/download-offline.mjs --osm-only",
+    "build-graph": "node scripts/build-graph.mjs",
     "audit-data": "node scripts/audit-data.mjs",
+    "audit-graph": "node scripts/audit-graph.mjs",
     "audit-selection": "node scripts/audit-selection.mjs"
   },
   "dependencies": {
