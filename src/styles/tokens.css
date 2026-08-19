@@ -1,8 +1,8 @@
 /*
- * Design tokens — "control room" tactical dark theme.
+ * Design tokens — "control room" tactical dark theme (light palette below).
  * A single source of truth for color, type, spacing, motion.
- * Intentional, opinionated palette: deep slate surfaces, a cyan signal accent,
- * and a traffic-semantic go/slow/stop trio reused across the simulation.
+ * Intentional, opinionated palette: deep slate surfaces, a turquoise signal
+ * accent echoing Uzbek tilework, and a green `--go` for the offline indicator.
  */
 :root {
   color-scheme: dark;
